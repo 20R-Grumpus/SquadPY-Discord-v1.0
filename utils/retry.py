@@ -128,6 +128,13 @@ async def close_http_session():
 async def fetch_battlemetrics_bans():
     from config import BATTLEMETRICS_BAN_LIST_ID
 
+    request_timeout = aiohttp.ClientTimeout(
+        total=30,
+        connect=5,
+        sock_read=20,
+    )
+    max_attempts = 3
+
     if not BATTLEMETRICS_BAN_LIST_ID:
         logger.error("BATTLEMETRICS_BAN_LIST_ID is not configured")
         return None
@@ -151,46 +158,63 @@ async def fetch_battlemetrics_bans():
     while url:
         page_number += 1
 
-        try:
-            async with state.http_session.get(
-                url,
-                params=params,
-                headers=_battlemetrics_headers(),
-            ) as response:
+        for attempt in range(1, max_attempts + 1):
+            try:
+                async with state.http_session.get(
+                    url,
+                    params=params,
+                    headers=_battlemetrics_headers(),
+                    timeout=request_timeout,
+                ) as response:
 
-                if response.status != 200:
-                    body = await response.text()
+                    if response.status != 200:
+                        body = await response.text()
 
-                    logger.error(
-                        "BattleMetrics bans request failed: %s\n"
-                        "URL: %s\n"
-                        "Body: %s",
-                        response.status,
-                        str(response.url),
-                        body[:2000],
+                        logger.error(
+                            "BattleMetrics bans request failed: %s\n"
+                            "URL: %s\n"
+                            "Body: %s",
+                            response.status,
+                            str(response.url),
+                            body[:2000],
+                        )
+
+                        return None
+
+                    payload = await response.json()
+                break
+
+            except asyncio.TimeoutError:
+                if attempt < max_attempts:
+                    logger.warning(
+                        "BattleMetrics bans request timed out on page %s "
+                        "(attempt %s/%s); retrying",
+                        page_number,
+                        attempt,
+                        max_attempts,
                     )
+                    await asyncio.sleep(0.5 * attempt)
+                    continue
 
-                    return None
+                logger.error(
+                    "BattleMetrics bans request timed out on page %s "
+                    "after %s attempts",
+                    page_number,
+                    max_attempts,
+                )
+                return None
 
-                payload = await response.json()
+            except aiohttp.ClientError as e:
 
-        except asyncio.TimeoutError:
+                logger.error(
+                    "BattleMetrics bans connection error on page %s: %s",
+                    page_number,
+                    e,
+                )
 
-            logger.error(
-                "BattleMetrics bans request timed out on page %s",
-                page_number,
-            )
+                return None
 
-            return None
-
-        except aiohttp.ClientError as e:
-
-            logger.error(
-                "BattleMetrics bans connection error on page %s: %s",
-                page_number,
-                e,
-            )
-
+        else:
             return None
 
         page_data = payload.get("data", [])
