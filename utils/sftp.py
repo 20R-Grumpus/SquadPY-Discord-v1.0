@@ -14,7 +14,13 @@ from config import logger, BACKUP_DIR
 def _sftp_write_content_sync(
     sftp_host, sftp_port, sftp_user, sftp_password, remote_path, content
 ):
-    logger.info(f"Starting SFTP upload to {sftp_host}:{sftp_port} → {remote_path}")
+    logger.info(
+        "Starting SFTP upload as %s@%s:%s → %s",
+        sftp_user,
+        sftp_host,
+        sftp_port,
+        remote_path,
+    )
     transport = None
     sftp = None
     temp_file_path = "temp_sftp_upload.txt"
