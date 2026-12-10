@@ -837,9 +837,23 @@ async def push_active_bans_to_sftp():
         indent=2,
         ensure_ascii=False,
     )
-    content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    upload_fingerprint = hashlib.sha256(
+        json.dumps(
+            {
+                "content": content,
+                "host": SQUADJS_SFTP_HOST,
+                "port": SQUADJS_SFTP_PORT,
+                "user": SQUADJS_SFTP_USER,
+                "remote_path": SQUADJS_SFTP_BANNED_PLAYERS_PATH,
+            },
+            sort_keys=True,
+        ).encode("utf-8")
+    ).hexdigest()
 
-    if get_sync_state("battlemetrics_bans_sftp_content_hash") == content_hash:
+    if (
+        get_sync_state("battlemetrics_bans_sftp_content_hash")
+        == upload_fingerprint
+    ):
         logger.debug("Active BattleMetrics bans unchanged; skipping SFTP upload")
         return True
 
@@ -857,7 +871,7 @@ async def push_active_bans_to_sftp():
             logger.error("Failed to push active BattleMetrics bans to SquadJS")
             return False
 
-        set_sync_state("battlemetrics_bans_sftp_content_hash", content_hash)
+        set_sync_state("battlemetrics_bans_sftp_content_hash", upload_fingerprint)
 
         logger.info(
             "Pushed %s active BattleMetrics bans to SquadJS",

@@ -192,7 +192,7 @@ Used to fetch and refresh the "Join" button link on the rotation message.
 | `SQUADJS_SFTP_PASSWORD` | Yes | SFTP password. Keep this secret. |
 | `SQUADJS_SFTP_FOG_PATH` | Yes (for fog commands) | Remote path of the fog-off layers JSON. |
 | `SQUADJS_SFTP_IP_TRACK_PATH` | Yes (for IP tracking) | Remote path of the IP-tracking data. |
-| `SQUADJS_SFTP_BANNED_PLAYERS_PATH` | No (default `/data/banned_players.json`) | Remote path where the active-ban JSON export is written. |
+| `SQUADJS_SFTP_BANNED_PLAYERS_PATH` | No (default `/data/banned_players.json`) | Remote SFTP path where the active-ban JSON export is written, passed to the server as-is. Use a path visible and writable to the configured SFTP account; SFTP chroot setups may expose a different root than the server's container filesystem. |
 
 ### Competitive SFTP servers (NA / EU)
 
