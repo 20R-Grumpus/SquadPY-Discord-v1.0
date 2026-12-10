@@ -165,7 +165,7 @@ SQUADJS_SFTP_PASSWORD = os.getenv("SQUADJS_SFTP_PASSWORD")
 SQUADJS_SFTP_FOG_PATH = os.getenv("SQUADJS_SFTP_FOG_PATH")
 SQUADJS_SFTP_IP_TRACK_PATH = os.getenv("SQUADJS_SFTP_IP_TRACK_PATH")
 SQUADJS_SFTP_BANNED_PLAYERS_PATH = os.getenv(
-    "SQUADJS_SFTP_BANNED_PLAYERS_PATH", "/data/banned_players.json"
+    "SQUADJS_SFTP_BANNED_PLAYERS_PATH", "/home/container/data/banned_players.json"
 )
 FOG_JSON_PATH = Path(os.getenv("FOG_JSON_PATH", str(DATA_DIR / "fog_off_maps.json")))
 BANNED_PLAYERS_DB_PATH = os.getenv(

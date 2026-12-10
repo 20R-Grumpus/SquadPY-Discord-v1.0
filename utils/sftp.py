@@ -2,6 +2,7 @@
 
 import os
 import asyncio
+from datetime import datetime, timezone
 
 import paramiko
 
@@ -32,7 +33,14 @@ def _sftp_write_content_sync(
         sftp = paramiko.SFTPClient.from_transport(transport)
 
         logger.debug(f"Uploading file to {remote_path}")
-        sftp.put(temp_file_path, remote_path)
+        remote_file = sftp.put(temp_file_path, remote_path, confirm=True)
+
+        logger.info(
+            "SFTP server confirms uploaded file: %s (size=%s bytes, modified_utc=%s)",
+            remote_path,
+            remote_file.st_size,
+            datetime.fromtimestamp(remote_file.st_mtime, timezone.utc).isoformat(),
+        )
 
         logger.info(f"SFTP upload successful: {remote_path}")
         return True  # ✅ SUCCESS

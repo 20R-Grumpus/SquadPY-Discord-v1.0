@@ -851,7 +851,7 @@ async def push_active_bans_to_sftp():
     ).hexdigest()
 
     if (
-        get_sync_state("battlemetrics_bans_sftp_content_hash")
+        get_sync_state("battlemetrics_bans_sftp_upload_fingerprint_v2")
         == upload_fingerprint
     ):
         logger.debug("Active BattleMetrics bans unchanged; skipping SFTP upload")
@@ -871,7 +871,10 @@ async def push_active_bans_to_sftp():
             logger.error("Failed to push active BattleMetrics bans to SquadJS")
             return False
 
-        set_sync_state("battlemetrics_bans_sftp_content_hash", upload_fingerprint)
+        set_sync_state(
+            "battlemetrics_bans_sftp_upload_fingerprint_v2",
+            upload_fingerprint,
+        )
 
         logger.info(
             "Pushed %s active BattleMetrics bans to SquadJS",
