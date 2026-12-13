@@ -415,7 +415,7 @@ async def send_rotation_update(publish: bool = True):
 
         return (
             f"{status_msg} (Week #{week_of_cycle}, publish={publish})\n"
-            f"[View rotation message]({sent_message.jump_url})"
+            f"{sent_message.jump_url}"
         )
 
     except Exception as e:
