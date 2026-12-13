@@ -152,9 +152,15 @@ The export uses `SQUADJS_SFTP_*` credentials and
 | --- | --- | --- |
 | `GOOGLE_CREDENTIALS_FILE` | Yes (for Sheets features) | Path to the Google service-account JSON credentials file. |
 | `GOOGLE_SHEET_ID_WEEK_1` | Yes (for rotation) | Spreadsheet ID for week 1 of the rotation cycle. |
-| `GOOGLE_SHEET_ID_WEEK_2` | Yes (for rotation) | Spreadsheet ID for week 2 of the rotation cycle. |
+| `GOOGLE_SHEET_ID_WEEK_2` | No | Spreadsheet ID for week 2; configuring it adds a second week to the cycle. |
+| `GOOGLE_SHEET_ID_WEEK_3` | No | Spreadsheet ID for week 3; configure weeks sequentially. |
+| `GOOGLE_SHEET_ID_WEEK_4` | No | Spreadsheet ID for week 4; configure weeks sequentially. |
 | `COMP_ROSTER_SHEET_ID` | Yes (for prospects) | Spreadsheet ID of the competitive team roster. |
-| `CYCLE_START_DATE` | No (default `2025-06-01`) | `YYYY-MM-DD` anchor date for the 14-day rotation cycle (interpreted in London time). |
+| `CYCLE_START_DATE` | No (default `2025-06-01`) | `YYYY-MM-DD` anchor date for the rotation cycle (interpreted in London time); each configured weekly sheet adds seven days. |
+
+Configure rotation sheet IDs consecutively from week 1. The cycle duration follows
+the number configured (for example, two sheets make a two-week cycle; four make
+a four-week cycle).
 
 ### Join link (squad browser / RCON)
 

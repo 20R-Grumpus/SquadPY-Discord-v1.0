@@ -17,6 +17,7 @@ from config import (
     ROTATION_EMOJI,
     JOIN_REDIRECT_URL_TEMPLATE,
     WEEKLY_SHEET_IDS,
+    ROTATION_CYCLE_WEEKS,
     CYCLE_START_DATE,
     GOOGLE_CREDENTIALS_FILE,
     MESSAGE_CHANNEL_ID,
@@ -146,8 +147,12 @@ async def send_rotation_update(publish: bool = True):
     now = datetime.now(london_tz)
     day_of_week = now.strftime("%A")
 
+    if ROTATION_CYCLE_WEEKS == 0:
+        logger.error("No Google Sheet IDs configured for rotation.")
+        return "No Google Sheet IDs configured for rotation"
+
     days_since_start = (now - CYCLE_START_DATE).days
-    cycle_day = days_since_start % 14
+    cycle_day = days_since_start % (ROTATION_CYCLE_WEEKS * 7)
     week_of_cycle = (cycle_day // 7) + 1
 
     sheet_id = WEEKLY_SHEET_IDS.get(week_of_cycle)
@@ -408,7 +413,10 @@ async def send_rotation_update(publish: bool = True):
         else:
             logger.info("Skipping publish (testing mode)")
 
-        return f"{status_msg} (Week #{week_of_cycle}, publish={publish})"
+        return (
+            f"{status_msg} (Week #{week_of_cycle}, publish={publish})\n"
+            f"[View rotation message]({sent_message.jump_url})"
+        )
 
     except Exception as e:
         logger.error(

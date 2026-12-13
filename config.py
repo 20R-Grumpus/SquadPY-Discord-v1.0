@@ -128,9 +128,18 @@ AUTO_SEED_END_HOUR_LONDON = 18  # 18:00 London time
 
 # Google Sheets config
 WEEKLY_SHEET_IDS = {
-    1: os.getenv("GOOGLE_SHEET_ID_WEEK_1"),
-    2: os.getenv("GOOGLE_SHEET_ID_WEEK_2"),
+    week: os.getenv(f"GOOGLE_SHEET_ID_WEEK_{week}", "").strip() or None
+    for week in range(1, 5)
 }
+_configured_rotation_weeks = [
+    week for week, sheet_id in WEEKLY_SHEET_IDS.items() if sheet_id
+]
+if _configured_rotation_weeks != list(range(1, len(_configured_rotation_weeks) + 1)):
+    raise ValueError(
+        "Configure rotation sheet IDs sequentially, starting with "
+        "GOOGLE_SHEET_ID_WEEK_1."
+    )
+ROTATION_CYCLE_WEEKS = len(_configured_rotation_weeks)
 
 COMP_ROSTER_SHEET_ID = os.getenv("COMP_ROSTER_SHEET_ID")
 
