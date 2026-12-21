@@ -33,6 +33,8 @@ from database import (
 
 from utils.retry import fetch_battlemetrics_bans
 
+BAN_SYNC_CYCLE_TIMEOUT_SECONDS = 30 * 60
+
 
 def _build_included_lookup(included):
     lookup = {}
@@ -1231,6 +1233,16 @@ async def sync_battlemetrics_bans():
     return True
 
 
+async def _run_battlemetrics_ban_sync_cycle():
+    successful = await sync_battlemetrics_bans()
+
+    if successful:
+        # Refresh the export each cycle so expired bans are reflected.
+        await push_active_bans_to_sftp()
+
+    return successful
+
+
 async def battlemetrics_ban_sync_task():
     logger.info(
         "BattleMetrics ban sync task running every %s seconds",
@@ -1243,15 +1255,20 @@ async def battlemetrics_ban_sync_task():
     while True:
 
         try:
+            cycle_started = asyncio.get_running_loop().time()
+            logger.info("Starting BattleMetrics ban sync cycle")
 
-            successful = await sync_battlemetrics_bans()
+            successful = await asyncio.wait_for(
+                _run_battlemetrics_ban_sync_cycle(),
+                timeout=BAN_SYNC_CYCLE_TIMEOUT_SECONDS,
+            )
 
-            if successful:
-
-                # This runs every interval, even when there
-                # are no new bans. That means expiration is
-                # automatically reflected in SquadJS.
-                await push_active_bans_to_sftp()
+            logger.info(
+                "BattleMetrics ban sync cycle finished in %.1f seconds "
+                "(successful=%s)",
+                asyncio.get_running_loop().time() - cycle_started,
+                successful,
+            )
 
         except asyncio.CancelledError:
 
@@ -1259,8 +1276,19 @@ async def battlemetrics_ban_sync_task():
 
             raise
 
+        except asyncio.TimeoutError:
+            logger.error(
+                "BattleMetrics ban sync cycle exceeded %s seconds; "
+                "aborting it and retrying after the configured interval",
+                BAN_SYNC_CYCLE_TIMEOUT_SECONDS,
+            )
+
         except Exception:
 
             logger.exception("Unhandled error in BattleMetrics ban sync task")
 
-        await asyncio.sleep(BATTLEMETRICS_BAN_CHECK_INTERVAL)
+        try:
+            await asyncio.sleep(BATTLEMETRICS_BAN_CHECK_INTERVAL)
+        except asyncio.CancelledError:
+            logger.info("BattleMetrics ban sync task cancelled")
+            raise

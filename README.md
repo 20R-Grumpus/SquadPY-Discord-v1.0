@@ -144,7 +144,10 @@ currently active, unexpired bans as JSON to the configured SquadJS SFTP path.
 `BATTLEMETRICS_API_KEY` is shared with player-count requests and is recommended
 to avoid the stricter rate limits on unauthenticated BattleMetrics requests.
 The export uses `SQUADJS_SFTP_*` credentials and
-`SQUADJS_SFTP_BANNED_PLAYERS_PATH`.
+`SQUADJS_SFTP_BANNED_PLAYERS_PATH`. A sync cycle is cancelled and retried after
+30 minutes if it does not finish; unexpected worker exits are logged and
+automatically restarted. SFTP connection and transfer operations have
+30-second timeouts.
 
 ### Google Sheets
 

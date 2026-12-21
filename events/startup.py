@@ -13,6 +13,48 @@ from features.battlemetrics_bans import battlemetrics_ban_sync_task
 from features.whitelist import whitelist_cache_task
 
 BOT_USERNAME = "OOR v3.1"  # Set to None to disable
+BAN_SYNC_RESTART_DELAY_SECONDS = 5
+
+
+def _start_ban_sync_task():
+    if client.is_closed():
+        return
+
+    current_task = state.ban_sync_task_ref
+    if current_task and not current_task.done():
+        logger.info("BattleMetrics ban sync task already running — skipping")
+        return
+
+    task = asyncio.create_task(battlemetrics_ban_sync_task())
+    state.ban_sync_task_ref = task
+    task.add_done_callback(_on_ban_sync_task_done)
+    logger.info("BattleMetrics ban sync task started")
+
+
+def _on_ban_sync_task_done(task):
+    if client.is_closed() or state.ban_sync_task_ref is not task:
+        return
+
+    if task.cancelled():
+        logger.error("BattleMetrics ban sync task stopped unexpectedly")
+    else:
+        error = task.exception()
+        if error is None:
+            logger.error("BattleMetrics ban sync task exited unexpectedly")
+        else:
+            logger.error(
+                "BattleMetrics ban sync task exited with an unhandled exception",
+                exc_info=(type(error), error, error.__traceback__),
+            )
+
+    logger.warning(
+        "Restarting BattleMetrics ban sync task in %s seconds",
+        BAN_SYNC_RESTART_DELAY_SECONDS,
+    )
+    asyncio.get_running_loop().call_later(
+        BAN_SYNC_RESTART_DELAY_SECONDS,
+        _start_ban_sync_task,
+    )
 
 
 @client.event
@@ -78,11 +120,7 @@ async def on_ready():
     commands = await tree.fetch_commands()
 
     # ---- BattleMetrics ban synchronization ----
-    if not state.ban_sync_task_ref or state.ban_sync_task_ref.done():
-        state.ban_sync_task_ref = asyncio.create_task(battlemetrics_ban_sync_task())
-        logger.info("BattleMetrics ban sync task started")
-    else:
-        logger.info("BattleMetrics ban sync task already running — skipping")
+    _start_ban_sync_task()
 
     if not state.whitelist_task_ref or state.whitelist_task_ref.done():
         state.whitelist_task_ref = asyncio.create_task(whitelist_cache_task())

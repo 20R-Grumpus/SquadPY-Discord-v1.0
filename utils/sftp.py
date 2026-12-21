@@ -2,6 +2,7 @@
 
 import os
 import asyncio
+import socket
 from datetime import datetime, timezone
 
 import paramiko
@@ -23,6 +24,7 @@ def _sftp_write_content_sync(
     )
     transport = None
     sftp = None
+    connection_socket = None
     temp_file_path = "temp_sftp_upload.txt"
 
     try:
@@ -34,9 +36,17 @@ def _sftp_write_content_sync(
             f.write(content)
 
         logger.debug(f"Connecting to SFTP: {sftp_user}@{sftp_host}")
-        transport = paramiko.Transport((sftp_host, sftp_port))
+        connection_socket = socket.create_connection(
+            (sftp_host, sftp_port),
+            timeout=30,
+        )
+        transport = paramiko.Transport(connection_socket)
+        transport.banner_timeout = 30
+        transport.auth_timeout = 30
+        transport.channel_timeout = 30
         transport.connect(username=sftp_user, password=sftp_password)
         sftp = paramiko.SFTPClient.from_transport(transport)
+        sftp.get_channel().settimeout(30)
 
         logger.debug(f"Uploading file to {remote_path}")
         remote_file = sftp.put(temp_file_path, remote_path, confirm=True)
@@ -62,6 +72,8 @@ def _sftp_write_content_sync(
         if transport:
             transport.close()
             logger.debug("Transport connection closed")
+        elif connection_socket:
+            connection_socket.close()
         if os.path.exists(temp_file_path):
             os.remove(temp_file_path)
             logger.debug("Temp file cleaned up")
