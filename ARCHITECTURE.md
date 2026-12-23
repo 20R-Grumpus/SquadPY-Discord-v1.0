@@ -161,7 +161,9 @@ builds/exports the active-ban JSON sent to SquadJS.
 - `fetch_join_link_squadbrowser(server_name) -> str` — gets a join link from the
   squad browser API.
 - `RotationJoinView` fetches a current link on click and reuses the result for
-  60 seconds.
+  that user for 60 seconds; concurrent clicks by the same user share a request.
+- Issued join URLs are persisted as SHA-256 fingerprints to detect duplicates
+  without storing the URLs themselves.
 - `register_recent_rotation_views()` — restores button handlers for the five
   most recent rotation posts created with the interactive button.
 - `schedule_daily_rotation_update()` — schedules the daily rotation post.

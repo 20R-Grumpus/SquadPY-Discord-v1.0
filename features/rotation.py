@@ -1,7 +1,8 @@
 """Map rotation, Google Sheet parsing, and squad-browser join links."""
 
-import json
 import asyncio
+import hashlib
+import json
 import time
 from datetime import datetime, timedelta
 
@@ -45,7 +46,7 @@ from config import (
     RESTART_HOUR,
     RESTART_MINUTE,
 )
-from state import state, save_rotation_state, load_rotation_state
+from state import state, load_rotation_state, update_state
 from bot import client
 from utils.sftp import sftp_write_content
 from utils.retry import close_http_session, init_http_session
@@ -57,8 +58,11 @@ GOOGLE_SHEETS_RETRY_BACKOFF_SECONDS = 1
 JOIN_LINK_CLICK_CACHE_SECONDS = 60
 MAX_RECENT_ROTATION_MESSAGES = 5
 
-_join_link_click_cache: tuple[str | None, float] | None = None
-_join_link_click_lock = asyncio.Lock()
+_join_link_click_cache: dict[int, tuple[str | None, bool, float]] = {}
+_join_link_click_requests: dict[
+    int, asyncio.Task[tuple[str | None, bool]]
+] = {}
+_seen_join_link_fingerprints: set[str] | None = None
 
 
 def get_row_values_from_google_sheet(
@@ -459,6 +463,7 @@ class RotationJoinView(discord.ui.View):
         await interaction.response.defer(ephemeral=True, thinking=True)
 
         join_link = None
+        duplicate_link = False
         try:
             server_name = state.cached_server_name
             if server_name is None:
@@ -467,7 +472,9 @@ class RotationJoinView(discord.ui.View):
                     state.cached_server_name = server_name
 
             if server_name:
-                join_link = await _get_join_link_for_button(server_name)
+                join_link, duplicate_link = await _get_join_link_for_button(
+                    server_name, interaction.user.id
+                )
         except Exception:
             logger.exception("Failed to fetch join link after button click")
 
@@ -481,6 +488,12 @@ class RotationJoinView(discord.ui.View):
                 )
             )
             content = "Here is the current join link:"
+        elif duplicate_link:
+            link_view = None
+            content = (
+                "The join-link service returned a link that was already issued. "
+                "It was not shared; please try again later."
+            )
         else:
             link_view = None
             content = "The join link is unavailable right now. Please try again."
@@ -592,28 +605,95 @@ async def fetch_join_link_squadbrowser(server_name: str) -> str:
         return "not found"
 
 
-async def _get_join_link_for_button(server_name: str) -> str | None:
-    global _join_link_click_cache
-
+async def _get_join_link_for_button(
+    server_name: str, user_id: int
+) -> tuple[str | None, bool]:
     now = time.monotonic()
-    if (
-        _join_link_click_cache
-        and now - _join_link_click_cache[1] < JOIN_LINK_CLICK_CACHE_SECONDS
-    ):
-        return _join_link_click_cache[0]
+    expired_users = [
+        cached_user_id
+        for cached_user_id, (_, _, cached_at) in _join_link_click_cache.items()
+        if now - cached_at >= JOIN_LINK_CLICK_CACHE_SECONDS
+    ]
+    for cached_user_id in expired_users:
+        del _join_link_click_cache[cached_user_id]
 
-    async with _join_link_click_lock:
-        now = time.monotonic()
-        if (
-            _join_link_click_cache
-            and now - _join_link_click_cache[1] < JOIN_LINK_CLICK_CACHE_SECONDS
-        ):
-            return _join_link_click_cache[0]
+    cached_result = _join_link_click_cache.get(user_id)
+    if cached_result:
+        return cached_result[0], cached_result[1]
 
+    request = _join_link_click_requests.get(user_id)
+    if request is None:
+        request = asyncio.create_task(
+            _fetch_join_link_for_user(server_name, user_id)
+        )
+        _join_link_click_requests[user_id] = request
+        request.add_done_callback(
+            lambda completed, requested_user_id=user_id: _clear_join_link_request(
+                requested_user_id, completed
+            )
+        )
+
+    return await asyncio.shield(request)
+
+
+async def _fetch_join_link_for_user(
+    server_name: str, user_id: int
+) -> tuple[str | None, bool]:
+    try:
         join_url = await fetch_join_link_squadbrowser(server_name)
         join_link = format_join_link(join_url)
-        _join_link_click_cache = (join_link, time.monotonic())
-        return join_link
+        duplicate_link = False
+
+        if join_link:
+            fingerprint = hashlib.sha256(join_link.encode("utf-8")).hexdigest()
+            seen_fingerprints = _load_seen_join_link_fingerprints()
+            if fingerprint in seen_fingerprints:
+                logger.warning(
+                    "Join-link API returned a previously issued link for user %s",
+                    user_id,
+                )
+                duplicate_link = True
+                join_link = None
+            else:
+                update_state(
+                    "rotation",
+                    issued_join_link_fingerprints=sorted(
+                        {*seen_fingerprints, fingerprint}
+                    ),
+                )
+                seen_fingerprints.add(fingerprint)
+    except Exception:
+        _join_link_click_cache[user_id] = (None, False, time.monotonic())
+        raise
+
+    result = (join_link, duplicate_link)
+    _join_link_click_cache[user_id] = (*result, time.monotonic())
+    return result
+
+
+def _load_seen_join_link_fingerprints() -> set[str]:
+    global _seen_join_link_fingerprints
+
+    if _seen_join_link_fingerprints is None:
+        saved_fingerprints = load_rotation_state().get(
+            "issued_join_link_fingerprints", []
+        )
+        if not isinstance(saved_fingerprints, list):
+            saved_fingerprints = []
+        _seen_join_link_fingerprints = {
+            fingerprint
+            for fingerprint in saved_fingerprints
+            if isinstance(fingerprint, str)
+        }
+
+    return _seen_join_link_fingerprints
+
+
+def _clear_join_link_request(
+    user_id: int, request: asyncio.Task[str | None]
+) -> None:
+    if _join_link_click_requests.get(user_id) is request:
+        del _join_link_click_requests[user_id]
 
 
 def _track_recent_rotation_message(message_id: int, channel_id: int) -> None:
@@ -631,8 +711,9 @@ def _track_recent_rotation_message(message_id: int, channel_id: int) -> None:
         and isinstance(item.get("channel_id"), int)
     ]
     recent_messages.append({"message_id": message_id, "channel_id": channel_id})
-    save_rotation_state(
-        {"recent_messages": recent_messages[-MAX_RECENT_ROTATION_MESSAGES:]}
+    update_state(
+        "rotation",
+        recent_messages=recent_messages[-MAX_RECENT_ROTATION_MESSAGES:],
     )
 
 

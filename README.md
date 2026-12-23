@@ -167,10 +167,13 @@ a four-week cycle).
 
 ### Join link (squad browser / RCON)
 
-The rotation button fetches the current link when clicked. Results, including
-unavailable responses, are reused for 60 seconds. The five most recent rotation
-posts created after this behavior is deployed keep working across restarts;
-older posts are not retroactively changed.
+The rotation button fetches a personal join link when clicked. Each user's
+result, including an unavailable response, is reused for 60 seconds, and
+simultaneous clicks by that user share one API request. Issued links are
+fingerprinted and checked across users and restarts; duplicate links are
+withheld and reported. The five most recent rotation posts created after this
+behavior is deployed keep working across restarts; older posts are not
+retroactively changed.
 
 | Variable | Required | Description |
 | --- | --- | --- |
