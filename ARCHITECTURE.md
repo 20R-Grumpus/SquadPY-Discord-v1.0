@@ -152,15 +152,18 @@ builds/exports the active-ban JSON sent to SquadJS.
 - `get_row_values_from_google_sheet(...)` — reads rows from a Google Sheet tab.
 - `process_rotation_sheet(rows, ignore_prefixes=...)` — formats rotation rows and
   flags fog-off layers.
-- `send_rotation_update(publish=True)` — builds and posts/edits the rotation embed
-  with a join-link button.
+- `send_rotation_update(publish=True, post=True)` — uploads rotation data and
+  optionally posts a rotation embed with a join-link button.
 - `class RotationJoinView(discord.ui.View)` — view holding the join-link button.
 - `format_join_link(join_url) -> str | None` — formats a raw join URL.
 - `get_server_name_rcon() -> str | None` — returns the configured
   `JOIN_LINK_SERVER_NAME` if set, otherwise fetches the current server name via RCON.
 - `fetch_join_link_squadbrowser(server_name) -> str` — gets a join link from the
   squad browser API.
-- `rotation_join_link_updater()` — background loop that refreshes the join link.
+- `RotationJoinView` fetches a current link on click and reuses the result for
+  60 seconds.
+- `register_recent_rotation_views()` — restores button handlers for the five
+  most recent rotation posts created with the interactive button.
 - `schedule_daily_rotation_update()` — schedules the daily rotation post.
 
 ### `features/battlemetrics_bans.py`

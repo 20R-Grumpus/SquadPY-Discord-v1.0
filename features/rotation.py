@@ -2,12 +2,16 @@
 
 import json
 import asyncio
+import time
 from datetime import datetime, timedelta
 
 import pytz
 import aiohttp
 import aiomcrcon
 import discord
+import google_auth_httplib2
+import httplib2
+from google.auth.exceptions import TransportError
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 
@@ -34,7 +38,6 @@ from config import (
     FOG_JSON_PATH,
     JOIN_LINK_API_KEY,
     JOIN_LINK_API_URL,
-    JOIN_LINK_REFRESH_INTERVAL,
     JOIN_LINK_SERVER_NAME,
     JOIN_LINK_RCON_HOST,
     JOIN_LINK_RCON_PORT,
@@ -45,8 +48,17 @@ from config import (
 from state import state, save_rotation_state, load_rotation_state
 from bot import client
 from utils.sftp import sftp_write_content
-from utils.retry import close_http_session
+from utils.retry import close_http_session, init_http_session
 from utils.discord_helpers import post_command_response
+
+GOOGLE_SHEETS_MAX_ATTEMPTS = 5
+GOOGLE_SHEETS_REQUEST_TIMEOUT_SECONDS = 10
+GOOGLE_SHEETS_RETRY_BACKOFF_SECONDS = 1
+JOIN_LINK_CLICK_CACHE_SECONDS = 60
+MAX_RECENT_ROTATION_MESSAGES = 5
+
+_join_link_click_cache: tuple[str | None, float] | None = None
+_join_link_click_lock = asyncio.Lock()
 
 
 def get_row_values_from_google_sheet(
@@ -56,12 +68,37 @@ def get_row_values_from_google_sheet(
         creds = service_account.Credentials.from_service_account_file(
             credentials_file, scopes=SCOPES
         )
-        service = build("sheets", "v4", credentials=creds)
+        http = google_auth_httplib2.AuthorizedHttp(
+            creds, http=httplib2.Http(timeout=GOOGLE_SHEETS_REQUEST_TIMEOUT_SECONDS)
+        )
+        service = build("sheets", "v4", http=http)
         range_name = f"{sheet_name}!{column_range}"
         sheet = service.spreadsheets()
-        result = sheet.values().get(spreadsheetId=sheet_id, range=range_name).execute()
-        values = result.get("values", [])
-        return values[1:] if values else []
+
+        for attempt in range(1, GOOGLE_SHEETS_MAX_ATTEMPTS + 1):
+            try:
+                result = (
+                    sheet.values()
+                    .get(spreadsheetId=sheet_id, range=range_name)
+                    .execute()
+                )
+                values = result.get("values", [])
+                return values[1:] if values else []
+            except (TransportError, httplib2.HttpLib2Error, TimeoutError) as e:
+                if attempt == GOOGLE_SHEETS_MAX_ATTEMPTS:
+                    raise
+
+                delay = GOOGLE_SHEETS_RETRY_BACKOFF_SECONDS * (2 ** (attempt - 1))
+                logger.warning(
+                    "Transient error reading Google Sheet '%s' "
+                    "(attempt %s/%s): %s; retrying in %s seconds",
+                    sheet_name,
+                    attempt,
+                    GOOGLE_SHEETS_MAX_ATTEMPTS,
+                    e,
+                    delay,
+                )
+                time.sleep(delay)
     except Exception as e:
         logger.error(f"Error reading Google Sheet '{sheet_name}': {e}", exc_info=True)
         return []
@@ -141,7 +178,7 @@ def process_rotation_sheet(rows, ignore_prefixes=ignore_list):
 # --- Main Rotation Update Function ---
 
 
-async def send_rotation_update(publish: bool = True):
+async def send_rotation_update(publish: bool = True, post: bool = True):
 
     london_tz = pytz.timezone("Europe/London")
     now = datetime.now(london_tz)
@@ -185,7 +222,8 @@ async def send_rotation_update(publish: bool = True):
     sftp_fog_ok = False
 
     try:
-        rotation_rows = get_row_values_from_google_sheet(
+        rotation_rows = await asyncio.to_thread(
+            get_row_values_from_google_sheet,
             sheet_id,
             day_of_week,
             GOOGLE_CREDENTIALS_FILE,
@@ -298,6 +336,10 @@ async def send_rotation_update(publish: bool = True):
 
         logger.info(status_msg)
 
+        if not post:
+            logger.info("Skipping Discord rotation post (post=False)")
+            return f"{status_msg} Discord rotation post skipped."
+
         # ----------------------------
         # STEP 3: Discord embed
         # ----------------------------
@@ -345,22 +387,7 @@ async def send_rotation_update(publish: bool = True):
             color=9247733,
         )
 
-        # ----------------------------
-        # JOIN LINK BUTTON
-        # ----------------------------
-        logger.info("Fetching initial join link for rotation message")
-
-        join_url = await fetch_join_link_squadbrowser(state.cached_server_name)
-        join_link = format_join_link(join_url)
-
-        join_link_found = False
-        if join_link:
-            logger.info(f"Initial join link fetched: {join_link}")
-            join_link_found = True
-        else:
-            logger.warning("Initial join link unavailable - updater will retry")
-
-        view = RotationJoinView(join_link)
+        view = RotationJoinView()
 
         sent_message = await channel.send(
             embed=embed,
@@ -370,25 +397,12 @@ async def send_rotation_update(publish: bool = True):
         # ----------------------------
         # TRACK ACTIVE ROTATION MESSAGE
         # ----------------------------
-        state.rotation_message_id = sent_message.id
-        state.rotation_channel_id = channel.id
-
+        _track_recent_rotation_message(sent_message.id, channel.id)
         logger.info(
-            f"Tracking rotation message "
-            f"(channel_id={state.rotation_channel_id}, "
-            f"message_id={state.rotation_message_id}, "
-            f"join_link_found={join_link_found})"
+            "Tracking rotation message (channel_id=%s, message_id=%s)",
+            channel.id,
+            sent_message.id,
         )
-
-        # Save rotation state for persistence across restarts
-        save_rotation_state(
-            {
-                "message_id": state.rotation_message_id,
-                "channel_id": state.rotation_channel_id,
-                "join_link_found": join_link_found,
-            }
-        )
-        logger.info("Rotation state saved for restart recovery")
 
         logger.info("Rotation update sent to Discord")
 
@@ -428,28 +442,50 @@ async def send_rotation_update(publish: bool = True):
 
 
 class RotationJoinView(discord.ui.View):
-    def __init__(self, join_link: str | None):
+    def __init__(self):
         super().__init__(timeout=None)
 
-        # valid join link
+    @discord.ui.button(
+        label="Get Join Link",
+        style=discord.ButtonStyle.primary,
+        custom_id="rotation:get_current_join_link",
+    )
+    async def get_current_join_link(
+        self, interaction: discord.Interaction, _button: discord.ui.Button
+    ):
+        logger.debug(
+            "Join-link button '%s' clicked by %s", _button.label, interaction.user
+        )
+        await interaction.response.defer(ephemeral=True, thinking=True)
+
+        join_link = None
+        try:
+            server_name = state.cached_server_name
+            if server_name is None:
+                server_name = await get_server_name_rcon()
+                if server_name:
+                    state.cached_server_name = server_name
+
+            if server_name:
+                join_link = await _get_join_link_for_button(server_name)
+        except Exception:
+            logger.exception("Failed to fetch join link after button click")
+
         if join_link:
-            self.add_item(
+            link_view = discord.ui.View(timeout=60)
+            link_view.add_item(
                 discord.ui.Button(
                     label="Join Server",
                     url=join_link,
                     style=discord.ButtonStyle.link,
                 )
             )
-
-        # unavailable button
+            content = "Here is the current join link:"
         else:
-            unavailable_button = discord.ui.Button(
-                label="Join Link Unavailable",
-                style=discord.ButtonStyle.danger,
-                disabled=True,
-            )
+            link_view = None
+            content = "The join link is unavailable right now. Please try again."
 
-            self.add_item(unavailable_button)
+        await interaction.edit_original_response(content=content, view=link_view)
 
 
 def format_join_link(join_url: str) -> str | None:
@@ -509,6 +545,7 @@ async def fetch_join_link_squadbrowser(server_name: str) -> str:
         logger.warning("Server_name is None")
         return "not found"
     try:
+        await init_http_session()
         logger.info(f"Requesting join link for '{server_name}'")
         async with state.http_session.post(
             JOIN_LINK_API_URL,
@@ -555,112 +592,69 @@ async def fetch_join_link_squadbrowser(server_name: str) -> str:
         return "not found"
 
 
-async def rotation_join_link_updater():
-    """
-    Retries fetching and updating the join link if it wasn't found initially.
-    Stops retrying once the link is found.
-    Only resumes when send_rotation_update posts a new message ID.
-    """
+async def _get_join_link_for_button(server_name: str) -> str | None:
+    global _join_link_click_cache
 
-    logger.info(
-        f"rotation_join_link_updater started "
-        f"(retry interval={JOIN_LINK_REFRESH_INTERVAL}s)"
+    now = time.monotonic()
+    if (
+        _join_link_click_cache
+        and now - _join_link_click_cache[1] < JOIN_LINK_CLICK_CACHE_SECONDS
+    ):
+        return _join_link_click_cache[0]
+
+    async with _join_link_click_lock:
+        now = time.monotonic()
+        if (
+            _join_link_click_cache
+            and now - _join_link_click_cache[1] < JOIN_LINK_CLICK_CACHE_SECONDS
+        ):
+            return _join_link_click_cache[0]
+
+        join_url = await fetch_join_link_squadbrowser(server_name)
+        join_link = format_join_link(join_url)
+        _join_link_click_cache = (join_link, time.monotonic())
+        return join_link
+
+
+def _track_recent_rotation_message(message_id: int, channel_id: int) -> None:
+    """Keep only message IDs created with the interactive join button."""
+    saved_state = load_rotation_state()
+    recent_messages = saved_state.get("recent_messages", [])
+    if not isinstance(recent_messages, list):
+        recent_messages = []
+
+    recent_messages = [
+        item
+        for item in recent_messages
+        if isinstance(item, dict)
+        and isinstance(item.get("message_id"), int)
+        and isinstance(item.get("channel_id"), int)
+    ]
+    recent_messages.append({"message_id": message_id, "channel_id": channel_id})
+    save_rotation_state(
+        {"recent_messages": recent_messages[-MAX_RECENT_ROTATION_MESSAGES:]}
     )
 
-    # Load persisted rotation state from previous session
-    saved_state = load_rotation_state()
-    if saved_state:
-        state.rotation_message_id = saved_state.get("message_id")
-        state.rotation_channel_id = saved_state.get("channel_id")
-        join_link_found = saved_state.get("join_link_found", False)
-        logger.info(
-            f"Loaded rotation state from disk: "
-            f"message_id={state.rotation_message_id}, "
-            f"channel_id={state.rotation_channel_id}, "
-            f"join_link_found={join_link_found}"
-        )
 
-    while True:
-        try:
-            # Reload state from disk each iteration to pick up changes from send_rotation_update
-            saved_state = load_rotation_state()
-            if not saved_state:
-                logger.debug("No rotation state found, sleeping...")
-                await asyncio.sleep(JOIN_LINK_REFRESH_INTERVAL)
-                continue
+def register_recent_rotation_views() -> int:
+    """Restore click handlers for recent rotation messages after a restart."""
+    recent_messages = load_rotation_state().get("recent_messages", [])
+    if not isinstance(recent_messages, list):
+        return 0
 
-            state.rotation_message_id = saved_state.get("message_id")
-            state.rotation_channel_id = saved_state.get("channel_id")
-            join_link_found = saved_state.get("join_link_found", False)
+    registered = 0
+    for item in recent_messages[-MAX_RECENT_ROTATION_MESSAGES:]:
+        if not isinstance(item, dict):
+            continue
 
-            # ----------------------------
-            # If join link already found, idle
-            # ----------------------------
-            if join_link_found:
-                logger.debug(
-                    f"Join link already found for message {state.rotation_message_id}. Idling..."
-                )
-                await asyncio.sleep(JOIN_LINK_REFRESH_INTERVAL)
-                continue
+        message_id = item.get("message_id")
+        if not isinstance(message_id, int):
+            continue
 
-            # ----------------------------
-            # No join link yet - attempt to fetch it
-            # ----------------------------
-            logger.info(
-                f"Attempting to find join link for message {state.rotation_message_id}"
-            )
+        client.add_view(RotationJoinView(), message_id=message_id)
+        registered += 1
 
-            # Fetch channel and message
-            channel = client.get_channel(state.rotation_channel_id)
-            if not channel:
-                logger.warning("Tracked channel not found")
-                await asyncio.sleep(JOIN_LINK_REFRESH_INTERVAL)
-                continue
-
-            try:
-                message = await channel.fetch_message(state.rotation_message_id)
-            except discord.NotFound:
-                logger.warning("Tracked message no longer exists")
-                save_rotation_state({})  # Clear saved state
-                await asyncio.sleep(JOIN_LINK_REFRESH_INTERVAL)
-                continue
-
-            # Fetch join link
-            join_url = await fetch_join_link_squadbrowser(state.cached_server_name)
-            join_link = format_join_link(join_url)
-
-            if not join_link:
-                logger.warning(
-                    f"Join link unavailable, will retry in {JOIN_LINK_REFRESH_INTERVAL}s"
-                )
-                await asyncio.sleep(JOIN_LINK_REFRESH_INTERVAL)
-                continue
-
-            logger.info(f"Join link found: {join_link}")
-
-            # Update message with new view
-            new_view = RotationJoinView(join_link)
-            await message.edit(view=new_view)
-            logger.info("Discord message updated with join link")
-
-            # Mark as found and save state
-            join_link_found = True
-            save_rotation_state(
-                {
-                    "message_id": state.rotation_message_id,
-                    "channel_id": state.rotation_channel_id,
-                    "join_link_found": True,
-                }
-            )
-            logger.info("Join link found and saved. Updater will now idle.")
-
-        except discord.HTTPException as e:
-            logger.error(f"Discord HTTP error: {e}", exc_info=True)
-
-        except Exception as e:
-            logger.exception(f"Loop error: {e}")
-
-        await asyncio.sleep(JOIN_LINK_REFRESH_INTERVAL)
+    return registered
 
 
 async def schedule_daily_rotation_update():

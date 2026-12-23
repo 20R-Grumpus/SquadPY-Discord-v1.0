@@ -8,7 +8,10 @@ from bot import client, tree
 from utils.discord_helpers import DiscordLogHandler
 from utils.retry import init_http_session
 from features.seeding import background_task
-from features.rotation import schedule_daily_rotation_update, rotation_join_link_updater
+from features.rotation import (
+    register_recent_rotation_views,
+    schedule_daily_rotation_update,
+)
 from features.battlemetrics_bans import battlemetrics_ban_sync_task
 from features.whitelist import whitelist_cache_task
 
@@ -79,6 +82,15 @@ async def on_ready():
     # ---- Normal startup logging ----
     logger.info(f"Logged in as {client.user}")
 
+    # ---- Persistent rotation join button ----
+    if not getattr(client, "rotation_join_views_registered", False):
+        registered_views = register_recent_rotation_views()
+        client.rotation_join_views_registered = True
+        logger.info(
+            "Persistent join buttons registered for %s recent rotation messages",
+            registered_views,
+        )
+
     # ---- 🔥 GLOBAL USERNAME CONTROL ----
     try:
         if BOT_USERNAME and client.user.name != BOT_USERNAME:
@@ -107,15 +119,6 @@ async def on_ready():
         logger.info("Daily rotation scheduler started")
     else:
         logger.info("Daily rotation scheduler already running — skipping")
-
-    # ---- Join link updater (retries failed initial joins) ----
-    if not state.join_link_updater_task_ref or state.join_link_updater_task_ref.done():
-        state.join_link_updater_task_ref = asyncio.create_task(
-            rotation_join_link_updater()
-        )
-        logger.info("Join link updater started")
-    else:
-        logger.info("Join link updater already running — skipping")
 
     commands = await tree.fetch_commands()
 

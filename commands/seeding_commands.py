@@ -171,7 +171,7 @@ async def seedbothelp(interaction: discord.Interaction):
         "`/seedbotstart HH:MM` - Schedules seeding to start at a specific time (24h format, UK time).\n"
         "`/seedbotstop` - Stops active or scheduled seeding.\n"
         "`/seedbotstatus` - Shows seeding status with current player count.\n"
-        "`/seedbotreload` - Reloads map rotation from google sheet.\n"
+        "`/seedbotreload` - Reloads the rotation; `post=no` skips its Discord embed.\n"
         "`/seedbothelp` - Displays this help message.\n"
         "`/killfeed` - Upload or pull todays log and parse killfeed from Steam ID or EOS ID.\n"
         "`/seedtrack` - Shows player counts for tracked servers and supports manual refresh.\n"
@@ -181,25 +181,40 @@ async def seedbothelp(interaction: discord.Interaction):
 
 @tree.command(name="seedbotreload", description="Reload rotation from Google Sheets.")
 @requires_roles()
-@app_commands.describe(publish="Should the message be published?")
+@app_commands.describe(
+    post="Should a new rotation embed be posted?",
+    publish="Should the new message be published?",
+)
 @app_commands.choices(
+    post=[
+        app_commands.Choice(name="Yes", value="yes"),
+        app_commands.Choice(name="No", value="no"),
+    ],
     publish=[
         app_commands.Choice(name="Yes", value="yes"),
         app_commands.Choice(name="No", value="no"),
     ]
 )
-async def seedbotreload(interaction: discord.Interaction, publish: str = "yes"):
+async def seedbotreload(
+    interaction: discord.Interaction, post: str = "yes", publish: str = "yes"
+):
 
     try:
         # ⚠️ MUST be first interaction response
         await interaction.response.defer(ephemeral=False)
 
         logger.info(
-            f"Manual rotation reload triggered by {interaction.user} (publish={publish})"
+            "Manual rotation reload triggered by %s (post=%s, publish=%s)",
+            interaction.user,
+            post,
+            publish,
         )
 
         # run heavy work AFTER defer
-        result = await send_rotation_update(publish=(publish == "yes"))
+        result = await send_rotation_update(
+            publish=(publish == "yes"),
+            post=(post == "yes"),
+        )
 
         await interaction.followup.send(content=result, ephemeral=False)
 

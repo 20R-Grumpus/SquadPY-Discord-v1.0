@@ -115,7 +115,7 @@ Discord custom-emoji markup, e.g. `<a:name:id>` (animated) or `<:name:id>` (stat
 | `CHECK_INTERVAL_SECONDS` | Yes | How often the monitor loop polls the player count. |
 | `LIVE_PLAYER_COUNT` | Yes | Player count at/above which the server is considered "live". |
 | `RESTART_HOUR` | Yes | Hour (London time) used for the scheduled daily restart/reset logic. Does not restart server, pushes rotation prior to restart. |
-| `RESTART_MINUTE` | Yes | Minute used alongside `RESTART_HOUR`. Set 5 min prior to server restart. |
+| `RESTART_MINUTE` | Yes | Minute used alongside `RESTART_HOUR`. Set at least 5 min prior to server restart; Google Sheets reads use bounded retries and request timeouts. |
 | `COMPETING_SERVER_DICT` | No (default `{}`) | JSON object of `{"Display Name": "battlemetrics_id"}` for the `/seedtrack` command. |
 | `BATTLEMETRICS_BAN_LIST_ID` | No (unset disables ban sync) | BattleMetrics ban-list ID synchronized to the Discord forum and SquadJS. |
 | `BATTLEMETRICS_BAN_CHECK_INTERVAL` | No (default `300`) | Seconds between BattleMetrics ban-list syncs. |
@@ -167,14 +167,16 @@ a four-week cycle).
 
 ### Join link (squad browser / RCON)
 
-Used to fetch and refresh the "Join" button link on the rotation message.
+The rotation button fetches the current link when clicked. Results, including
+unavailable responses, are reused for 60 seconds. The five most recent rotation
+posts created after this behavior is deployed keep working across restarts;
+older posts are not retroactively changed.
 
 | Variable | Required | Description |
 | --- | --- | --- |
 | `JOIN_LINK_API_KEY` | Yes (for join link) | API key for the squad-browser join-link service. |
 | `JOIN_LINK_API_URL` | Yes (for join link) | Base URL of the join-link service. |
 | `JOIN_LINK_SERVER_NAME` | No (default empty) | Server name used to look up the join link. When set it is used verbatim and RCON is not queried; when empty the name is read from RCON (`ShowServerInfo`) on first use and cached for the process lifetime. Must match the name the squad-browser service sees, exactly. |
-| `JOIN_LINK_REFRESH_INTERVAL` | No (default `300`) | Seconds between join-link refreshes. |
 | `JOIN_LINK_RCON_HOST` | Yes (for join link) | RCON host used to read the live server name. |
 | `JOIN_LINK_RCON_PORT` | Yes (for join link) | RCON port. |
 | `JOIN_LINK_RCON_PASSWORD` | Yes (for join link) | RCON password. Keep this secret. |
@@ -291,6 +293,11 @@ guild-only (not limited to one server) and are globally synced, so they are
 available in each server the bot joins. Configure `WHITELIST_API_KEY` and, if
 desired, `WHITELIST_LOG_CHANNEL_ID` for API access and addition/removal audit
 logs.
+
+`/seedbotreload` has `post` and `publish` options, both defaulting to `yes`.
+Setting `post=no` still uploads the rotation and fog files but skips the Discord
+rotation embed and leaves the tracked recent messages unchanged. `publish` only
+applies when `post=yes`.
 
 The `/seederboard` command is currently disabled (its implementation is commented
 out); `/seedtrack` is the active command for tracked-server player counts. Bans
